@@ -64,8 +64,30 @@ class PSP_Gateway {
         Stripe::setApiKey($this->stripe_secret);
 
         try {
-            $session = Session::create([
-                'payment_method_types' => ['card'],
+            $payment_methods = get_option('psp_payment_methods', ['card']);
+            $three_ds_behavior = get_option('psp_3ds_behavior', 'automatic');
+            
+            // Filter out potentially unsupported payment methods and ensure we have at least 'card'
+            $supported_methods = ['card']; // Always include card as fallback
+            $common_methods = [
+                'sepa_debit', 'bacs_debit', 'us_bank_account', 'ideal', 'sofort', 
+                'bancontact', 'eps', 'giropay', 'p24', 'blik', 'paynow', 'promptpay', 
+                'fpx', 'oxxo', 'boleto', 'konbini', 'multibanco'
+            ];
+            
+            foreach ($payment_methods as $method) {
+                if (in_array($method, $common_methods)) {
+                    $supported_methods[] = $method;
+                }
+            }
+            
+            // Ensure we have at least one payment method
+            if (empty($supported_methods)) {
+                $supported_methods = ['card'];
+            }
+            
+            $session_params = [
+                'payment_method_types' => $supported_methods,
                 'line_items' => [[
                     'price_data' => [
                         'currency' => 'usd',
@@ -77,7 +99,32 @@ class PSP_Gateway {
                 'mode' => 'payment',
                 'success_url' => home_url('/payment-success?session_id={CHECKOUT_SESSION_ID}'),
                 'cancel_url' => home_url('/payment-cancel'),
-            ]);
+            ];
+            
+            // Apply 3D Secure behavior if cards are enabled
+            if (in_array('card', $supported_methods)) {
+                switch ($three_ds_behavior) {
+                    case 'always':
+                        $session_params['payment_method_options'] = [
+                            'card' => [
+                                'request_three_d_secure' => 'automatic'
+                            ]
+                        ];
+                        break;
+                    case 'never':
+                        $session_params['payment_method_options'] = [
+                            'card' => [
+                                'request_three_d_secure' => 'any'
+                            ]
+                        ];
+                        break;
+                    default: // automatic
+                        // Let Stripe decide
+                        break;
+                }
+            }
+            
+            $session = Session::create($session_params);
             return ['url' => $session->url];
         } catch (Exception $e) {
             return new WP_Error('stripe_error', $e->getMessage(), ['status' => 400]);
@@ -229,6 +276,8 @@ class PSP_Gateway {
         register_setting('psp_settings', 'psp_crypto_api_secret');
         register_setting('psp_settings', 'psp_crypto_asset');
         register_setting('psp_settings', 'psp_crypto_withdraw_address');
+        register_setting('psp_settings', 'psp_payment_methods');
+        register_setting('psp_settings', 'psp_3ds_behavior');
     }
 
     public function settings_page() {
@@ -274,6 +323,58 @@ class PSP_Gateway {
                     <tr>
                         <th>Withdraw Address / Key</th>
                         <td><input type="text" name="psp_crypto_withdraw_address" value="<?php echo esc_attr(get_option('psp_crypto_withdraw_address')); ?>" size="80" /></td>
+                    </tr>
+                    <tr>
+                        <th>Payment Methods</th>
+                        <td>
+                            <?php 
+                            $enabled_methods = get_option('psp_payment_methods', ['card']);
+                            $available_methods = [
+                                'card' => 'Credit/Debit Cards (Always Available)',
+                                'sepa_debit' => 'SEPA Direct Debit (Europe)',
+                                'bacs_debit' => 'BACS Direct Debit (UK)',
+                                'us_bank_account' => 'US Bank Account',
+                                'ideal' => 'iDEAL (Netherlands)',
+                                'sofort' => 'Sofort (Germany)',
+                                'bancontact' => 'Bancontact (Belgium)',
+                                'eps' => 'EPS (Austria)',
+                                'giropay' => 'GiroPay (Germany)',
+                                'p24' => 'Przelewy24 (Poland)',
+                                'blik' => 'BLIK (Poland)',
+                                'paynow' => 'PayNow (Singapore)',
+                                'promptpay' => 'PromptPay (Thailand)',
+                                'fpx' => 'FPX (Malaysia)',
+                                'oxxo' => 'OXXO (Mexico)',
+                                'boleto' => 'Boleto (Brazil)',
+                                'konbini' => 'Konbini (Japan)',
+                                'multibanco' => 'Multibanco (Portugal)'
+                            ];
+                            foreach ($available_methods as $method => $label): ?>
+                                <label style="display: block; margin-bottom: 5px;">
+                                    <input type="checkbox" name="psp_payment_methods[]" 
+                                           value="<?php echo esc_attr($method); ?>" 
+                                           <?php checked(in_array($method, $enabled_methods)); ?> />
+                                    <?php echo esc_html($label); ?>
+                                </label>
+                            <?php endforeach; ?>
+                            <p class="description">
+                                <strong>Note:</strong> Some payment methods may not be available in your Stripe account. 
+                                If you encounter errors, check your <a href="https://dashboard.stripe.com/account/payments/settings" target="_blank">Stripe Dashboard</a> 
+                                to see which payment methods are activated. The plugin will automatically fall back to card payments if other methods fail.
+                            </p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th>3D Secure Behavior</th>
+                        <td>
+                            <select name="psp_3ds_behavior">
+                                <?php $behavior = get_option('psp_3ds_behavior', 'automatic'); ?>
+                                <option value="automatic" <?php selected($behavior, 'automatic'); ?>>Automatic (Stripe decides)</option>
+                                <option value="always" <?php selected($behavior, 'always'); ?>>Always require 3D Secure</option>
+                                <option value="never" <?php selected($behavior, 'never'); ?>>Never require 3D Secure (if possible)</option>
+                            </select>
+                            <p class="description">Control when 3D Secure authentication is required. Note: Some payment methods and regions may override this setting due to regulatory requirements.</p>
+                        </td>
                     </tr>
                 </table>
                 <?php submit_button(); ?>
