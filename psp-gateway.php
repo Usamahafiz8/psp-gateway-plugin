@@ -17,6 +17,7 @@ require_once plugin_dir_path(__FILE__) . 'vendor/autoload.php';
 
 // Include plugin classes and functions
 require_once plugin_dir_path(__FILE__) . 'includes/class-psp-gateway.php';
+require_once plugin_dir_path(__FILE__) . 'includes/class-psp-crypto.php';
 require_once plugin_dir_path(__FILE__) . 'includes/shortcodes.php';
 
 // Initialize plugin
